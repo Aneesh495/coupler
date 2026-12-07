@@ -1,5 +1,6 @@
 //! Coupler CLI: Command-line interface for OpenQASM 3.0 compilation, simulation, and verification.
 
+use coupler::ast::Program;
 use coupler::lexer::Lexer;
 use coupler::parser::Parser;
 use coupler::passes::commutation::cancel_redundant_gates;
@@ -37,6 +38,26 @@ fn print_usage() {
     println!("  --route <grid|hex>             Route circuit onto physical coupling graph");
 }
 
+fn read_program(path: &str) -> Result<Program, String> {
+    let source = fs::read_to_string(path).map_err(|err| format!("cannot read '{path}': {err}"))?;
+    let tokens = Lexer::new(&source)
+        .tokenize()
+        .map_err(|err| format!("cannot tokenize '{path}': {err}"))?;
+    Parser::new(tokens)
+        .parse_program()
+        .map_err(|err| format!("cannot parse '{path}': {err}"))
+}
+
+fn read_program_or_exit(path: &str) -> Program {
+    match read_program(path) {
+        Ok(program) => program,
+        Err(err) => {
+            eprintln!("Error: {err}");
+            process::exit(1);
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
@@ -53,11 +74,7 @@ fn main() {
                 eprintln!("Error: Missing QASM file path");
                 process::exit(1);
             }
-            let src = fs::read_to_string(&args[2]).expect("Failed to read QASM file");
-            let mut lexer = Lexer::new(&src);
-            let tokens = lexer.tokenize().expect("Lexer error");
-            let mut parser = Parser::new(tokens);
-            let prog = parser.parse_program().expect("Parser error");
+            let prog = read_program_or_exit(&args[2]);
 
             let qubits = prog.referenced_qubits();
             let gate_count = prog.count_gates();
@@ -75,11 +92,7 @@ fn main() {
                 eprintln!("Error: Missing QASM file path");
                 process::exit(1);
             }
-            let src = fs::read_to_string(&args[2]).expect("Failed to read QASM file");
-            let mut lexer = Lexer::new(&src);
-            let tokens = lexer.tokenize().expect("Lexer error");
-            let mut parser = Parser::new(tokens);
-            let prog = parser.parse_program().expect("Parser error");
+            let prog = read_program_or_exit(&args[2]);
             let sched = compute_asap_schedule(&prog);
 
             println!("=== ASAP Schedule Report: {} ===", args[2]);
@@ -97,11 +110,7 @@ fn main() {
                 eprintln!("Error: Missing QASM file path");
                 process::exit(1);
             }
-            let src = fs::read_to_string(&args[2]).expect("Failed to read QASM file");
-            let mut lexer = Lexer::new(&src);
-            let tokens = lexer.tokenize().expect("Lexer error");
-            let mut parser = Parser::new(tokens);
-            let mut prog = parser.parse_program().expect("Parser error");
+            let mut prog = read_program_or_exit(&args[2]);
 
             let do_decompose = args.iter().any(|a| a == "--decompose");
             let do_cancel = args.iter().any(|a| a == "--cancel");
@@ -147,11 +156,7 @@ fn main() {
                 process::exit(1);
             }
             let backend = args.get(3).map(|s| s.as_str()).unwrap_or("statevector");
-            let src = fs::read_to_string(&args[2]).expect("Failed to read QASM file");
-            let mut lexer = Lexer::new(&src);
-            let tokens = lexer.tokenize().expect("Lexer error");
-            let mut parser = Parser::new(tokens);
-            let prog = parser.parse_program().expect("Parser error");
+            let prog = read_program_or_exit(&args[2]);
             let num_qubits = prog.referenced_qubits().len().max(2);
 
             match backend {
@@ -198,6 +203,20 @@ fn main() {
             eprintln!("Unknown command: {}", cmd);
             print_usage();
             process::exit(1);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read_program;
+
+    #[test]
+    fn missing_circuit_path_is_reported() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/no-such-circuit.qasm");
+        match read_program(path) {
+            Ok(_) => panic!("unexpected circuit at {path}"),
+            Err(err) => assert!(err.starts_with(&format!("cannot read '{path}':"))),
         }
     }
 }
