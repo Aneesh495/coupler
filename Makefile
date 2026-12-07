@@ -9,7 +9,7 @@ build:
 test:
 	cargo test --all
 
-verify:
+verify: build
 	python3 scripts/python/verify_qasm.py
 
 lint-emdash:
