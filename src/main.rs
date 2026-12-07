@@ -1,6 +1,6 @@
 //! Coupler CLI: Command-line interface for OpenQASM 3.0 compilation, simulation, and verification.
 
-use coupler::ast::Program;
+use coupler::ast::{Program, Statement};
 use coupler::lexer::Lexer;
 use coupler::parser::Parser;
 use coupler::passes::commutation::cancel_redundant_gates;
@@ -12,6 +12,7 @@ use coupler::simulator::stabilizer::StabilizerTableau;
 use coupler::simulator::statevector::StateVector;
 use coupler::topology::grid::generate_2d_grid;
 use coupler::topology::heavy_hex::generate_heavy_hex;
+use coupler::types::QubitRef;
 use coupler::VERSION;
 use std::collections::HashMap;
 use std::env;
@@ -58,6 +59,26 @@ fn read_program_or_exit(path: &str) -> Program {
     }
 }
 
+fn count_referenced_qubits(program: &Program) -> u128 {
+    let widths: HashMap<_, _> = program.statements.iter().filter_map(|stmt| match stmt {
+        Statement::QubitDecl { name, size: Some(size) } => Some((name.as_str(), *size)),
+        _ => None,
+    }).collect();
+    let refs = program.referenced_qubits();
+    let whole: HashMap<_, _> = refs.iter().filter_map(|qubit| match qubit {
+        QubitRef::Single(name) => widths.get(name.as_str()).map(|&size| (name.as_str(), size)),
+        _ => None,
+    }).collect();
+
+    // Keep the CLI count distinct without allocating an entry per register element.
+    refs.iter().map(|qubit| match qubit {
+        QubitRef::Single(name) => whole.get(name.as_str()).map_or(1, |&size| size as u128),
+        QubitRef::Register(name, index) if whole.get(name.as_str()).is_some_and(|&size| *index < size) => 0,
+        QubitRef::Variable(name, _) if whole.contains_key(name.as_str()) => 0,
+        _ => 1,
+    }).sum()
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
@@ -76,13 +97,13 @@ fn main() {
             }
             let prog = read_program_or_exit(&args[2]);
 
-            let qubits = prog.referenced_qubits();
+            let qubit_count = count_referenced_qubits(&prog);
             let gate_count = prog.count_gates();
             let sched = compute_asap_schedule(&prog);
 
             println!("=== Circuit Statistics: {} ===", args[2]);
             println!("OpenQASM Version:    {}", prog.version.as_deref().unwrap_or("2.0/implicit"));
-            println!("Referenced Qubits:   {}", qubits.len());
+            println!("Referenced Qubits:   {}", qubit_count);
             println!("Total Gate Count:    {}", gate_count);
             println!("Critical Path Depth: {}", sched.critical_path_depth);
             println!("Total Duration (dt): {}", sched.total_duration_dt);
@@ -209,7 +230,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::read_program;
+    use super::{count_referenced_qubits, read_program, Lexer, Parser};
 
     #[test]
     fn missing_circuit_path_is_reported() {
@@ -219,4 +240,22 @@ mod tests {
             Err(err) => assert!(err.starts_with(&format!("cannot read '{path}':"))),
         }
     }
+
+    fn referenced_count(source: &str) -> u128 {
+        let tokens = Lexer::new(source).tokenize().unwrap();
+        let program = Parser::new(tokens).parse_program().unwrap();
+        count_referenced_qubits(&program)
+    }
+
+    #[test]
+    fn whole_register_subsumes_its_indexed_refs_only() {
+        assert_eq!(referenced_count(
+            "OPENQASM 3.0; qubit[4] q; qubit[7] unused; qubit t; reset q; h q[1]; h t;"
+        ), 5);
+        assert_eq!(referenced_count(
+            "OPENQASM 3.0; qubit[8] q; h q[5]; h q[1]; h q[5];"
+        ), 2);
+        assert_eq!(referenced_count("OPENQASM 3.0; qubit[9] q; barrier q;"), 9);
+    }
+
 }
