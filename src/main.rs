@@ -79,6 +79,36 @@ fn count_referenced_qubits(program: &Program) -> u128 {
     }).sum()
 }
 
+#[derive(Default)]
+struct CompileOptions<'a> {
+    decompose: bool,
+    cancel: bool,
+    route: Option<&'a str>,
+}
+
+fn compile_options(args: &[String]) -> Result<CompileOptions<'_>, String> {
+    let mut opts = CompileOptions::default();
+    let mut args = args.iter().map(String::as_str);
+    while let Some(arg) = args.next() {
+        match arg {
+            "--decompose" => opts.decompose = true,
+            "--cancel" => opts.cancel = true,
+            "--route" => {
+                if opts.route.is_some() {
+                    return Err("--route may only be specified once".into());
+                }
+                match args.next() {
+                    Some(topology @ ("grid" | "hex")) => opts.route = Some(topology),
+                    None => return Err("--route requires a topology (grid or hex)".into()),
+                    Some(other) => return Err(format!("unknown routing topology '{other}'; expected grid or hex")),
+                }
+            }
+            other => return Err(format!("unknown compile option '{other}'")),
+        }
+    }
+    Ok(opts)
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
@@ -131,42 +161,36 @@ fn main() {
                 eprintln!("Error: Missing QASM file path");
                 process::exit(1);
             }
+            let opts = compile_options(&args[3..]).unwrap_or_else(|err| {
+                eprintln!("Error: {err}");
+                process::exit(1);
+            });
             let mut prog = read_program_or_exit(&args[2]);
-
-            let do_decompose = args.iter().any(|a| a == "--decompose");
-            let do_cancel = args.iter().any(|a| a == "--cancel");
-            let route_idx = args.iter().position(|a| a == "--route");
 
             println!("Initial gate count: {}", prog.count_gates());
 
-            if do_decompose {
+            if opts.decompose {
                 prog = decompose_to_native_basis(&prog);
                 println!("After decomposition: {} gates", prog.count_gates());
             }
 
-            if do_cancel {
+            if opts.cancel {
                 prog = cancel_redundant_gates(&prog);
                 println!("After cancellation: {} gates", prog.count_gates());
             }
 
-            if let Some(pos) = route_idx {
-                if pos + 1 < args.len() {
-                    let topo_type = &args[pos + 1];
-                    let graph = match topo_type.as_str() {
-                        "grid" => generate_2d_grid(4, 4),
-                        "hex" => generate_heavy_hex(2),
-                        _ => {
-                            eprintln!("Unknown topology '{}', defaulting to 4x4 grid", topo_type);
-                            generate_2d_grid(4, 4)
-                        }
-                    };
-                    let num_qubits = prog.referenced_qubits().len().max(4);
-                    let mut router = SabreRouter::new(&graph, num_qubits);
-                    prog = router.route_program(&prog, |q| {
-                        q.to_string().chars().filter(|c| c.is_ascii_digit()).collect::<String>().parse::<usize>().unwrap_or(0)
-                    });
-                    println!("After SABRE routing on {}: {} gates", topo_type, prog.count_gates());
-                }
+            if let Some(topo_type) = opts.route {
+                let graph = if topo_type == "hex" {
+                    generate_heavy_hex(2)
+                } else {
+                    generate_2d_grid(4, 4)
+                };
+                let num_qubits = prog.referenced_qubits().len().max(4);
+                let mut router = SabreRouter::new(&graph, num_qubits);
+                prog = router.route_program(&prog, |q| {
+                    q.to_string().chars().filter(|c| c.is_ascii_digit()).collect::<String>().parse::<usize>().unwrap_or(0)
+                });
+                println!("After SABRE routing on {}: {} gates", topo_type, prog.count_gates());
             }
 
             println!("Compilation complete.");
