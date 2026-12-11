@@ -27,6 +27,10 @@ def main():
 
     qasm_files.sort()
     total = len(qasm_files)
+    if not total:
+        print(f"Error: No .qasm benchmarks found under {circuits_dir}.", file=sys.stderr)
+        return 1
+
     passed = 0
     total_loc = 0
 
@@ -52,7 +56,8 @@ def main():
     print("=" * 65)
 
     if passed != total:
-        sys.exit(1)
+        return 1
+    return 0
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
