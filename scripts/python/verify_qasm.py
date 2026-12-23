@@ -38,14 +38,19 @@ def main():
 
     for idx, path in enumerate(qasm_files, 1):
         rel_path = os.path.relpath(path, root)
-        with open(path, "r", encoding="utf-8") as f:
-            loc = sum(1 for _ in f)
-        total_loc += loc
-
-        res = subprocess.run([coupler_bin, "stats", path], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                loc = sum(1 for _ in f)
+            res = subprocess.run([coupler_bin, "stats", path], stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, text=True)
+        except (OSError, UnicodeError) as error:
+            print(f"  [{idx:2}/{total}] FAIL : {rel_path}")
+            print(f"         Error: {error}")
+            continue
         if res.returncode == 0:
             print(f"  [{idx:2}/{total}] PASS : {rel_path} ({loc:,} LOC)")
             passed += 1
+            total_loc += loc
         else:
             print(f"  [{idx:2}/{total}] FAIL : {rel_path}")
             print(f"         Error: {res.stderr.strip()[:100]}")
